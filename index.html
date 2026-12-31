@@ -64,12 +64,12 @@ summary{cursor:pointer;padding:8px;font-weight:600}
 <script>
 const MODELS="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/model";
 const $=i=>document.getElementById(i);
-const stars=[];let me=null,busy=0,reading=false,run=0;
+const stars=[],BUILD=new URLSearchParams(location.search).has("build");let me=null,busy=0,reading=false,run=0;
 const say=t=>{$("status").textContent=t;$("status").hidden=!t};
 const update=()=>{
  const need=[];if(!me&&!reading)need.push("add your photo");if(!$("ok").checked||!$("terms").checked)need.push("tick both boxes above");
- $("need").textContent=need.length?"To start, "+need.join(" and ")+".":reading?"Reading your photo…":!stars.length?(busy?"Loading the stars…":"Add star photos first."):"";
- $("go").disabled=!!(need.length||reading||!stars.length);$("count").textContent=stars.length+(stars.length===1?" star":" stars")+" in the collection"};
+ $("need").textContent=need.length?"To start, "+need.join(" and ")+".":reading?"Reading your photo…":!stars.length&&!busy?"Add star photos first.":"";
+ $("go").disabled=!!(need.length||reading||busy||!stars.length);$("count").textContent=stars.length+(stars.length===1?" star":" stars")+" in the collection"};
 const loadImg=src=>new Promise((res,rej)=>{const i=new Image();i.onload=()=>res(i);i.onerror=()=>rej(new Error("could not open image"));i.src=src});
 /* resolves once the face models are downloaded; every analysis waits for it */
 let models,modelsFailed=false;
@@ -87,17 +87,22 @@ function measure(p){const l=(a,b)=>Math.hypot(p[a].x-p[b].x,p[a].y-p[b].y),w=l(0
 const closeness=(a,b)=>Math.max(0,Math.round(100-Math.abs(a-b)/((a+b)/2)*250));
 const score=d=>Math.max(0,Math.min(99,Math.round(100*(1-d/1.2))));
 function reset(){run++;$("card").hidden=$("out").hidden=true}
+let hosted=false;
+const idle=()=>say(busy?"Loading celebrities…":hosted?"Ready to use. Have fun!":"");
 async function addStars(list){
- busy++;update();const bad=[];
- for(const{name,src,credit}of list){if(!reading)say("Reading "+name+"…");
-  try{const img=await loadImg(src);stars.push({name,src,credit,...await analyse(img)})}catch(e){bad.push(name+" ("+e.message+")")}
+ busy++;update();if(!reading)idle();const bad=[];
+ /* download all photos at once, then analyse them one by one */
+ const items=list.map(x=>({...x,img:loadImg(x.src).catch(e=>e)}));let n=0;
+ for(const{name,src,credit,img}of items){n++;
+  if(BUILD)say("Preparing "+n+" of "+items.length+"…");
+  try{const i=await img;if(i instanceof Error)throw i;stars.push({name,src,credit,...await analyse(i)})}catch(e){bad.push(name+" ("+e.message+")")}
   update()}
- busy--;if(bad.length)say("Skipped: "+bad.join(", "));else if(!reading)say("");update()}
+ busy--;if(!reading)idle();if(bad.length){console.warn("Skipped: "+bad.join(", "));if(BUILD||!hosted)say("Skipped: "+bad.join(", "))}update();return bad}
 $("stars").onchange=e=>{reset();addStars([...e.target.files].map(f=>({name:f.name.replace(/\.[^.]+$/,""),src:URL.createObjectURL(f)})));e.target.value=""};
 let pick=0;
 $("file").onchange=async e=>{const f=e.target.files[0];if(!f)return;e.target.value="";const n=++pick;me=null;reading=true;reset();update();
  const src=URL.createObjectURL(f);$("me").src=src;$("me").hidden=false;$("hint").hidden=true;say("Reading your photo…");
- try{const r=await analyse(await loadImg(src));if(n!==pick)return;me=r;reading=false;say("")}catch(x){if(n!==pick)return;reading=false;say(modelsFailed?NO_MODELS:"Your photo: "+x.message+". Try another one.")}
+ try{const r=await analyse(await loadImg(src));if(n!==pick)return;me=r;reading=false;idle()}catch(x){if(n!==pick)return;reading=false;say(modelsFailed?NO_MODELS:"Your photo: "+x.message+". Try another one.")}
  update()};
 $("ok").onchange=$("terms").onchange=update;
 const el=(tag,text,cls)=>{const x=document.createElement(tag);if(text)x.textContent=text;if(cls)x.className=cls;return x};
@@ -118,18 +123,23 @@ async function loadModels(){
  const n=faceapi.nets;
  await Promise.all([n.ssdMobilenetv1,n.faceLandmark68Net,n.faceRecognitionNet].map(x=>x.loadFromUri(MODELS)))}
 models=loadModels();
-models.then(()=>{if(!busy&&!reading)say("")},()=>{modelsFailed=true;say(NO_MODELS)});
+models.then(()=>{if(!reading&&!BUILD)idle()},()=>{modelsFailed=true;say(NO_MODELS)});
 const getJson=async u=>{try{const r=await fetch(u);return r.ok?await r.json():null}catch{return null}};
 /* optional, when hosted:
    stars.json = [{"name":"…","photo":"stars/file.jpg","credit":"author, licence, source link"}]
    star-faces.json = saved face data per photo, so the page does not analyse every star on each visit.
    A star with no saved data is analysed in the browser instead. */
+/* open the page with ?build once to download star-faces.json, then upload it next to index.html */
+function saveFaces(){const out={};for(const s of stars)out[s.src]={d:Array.from(s.d),m:s.m};
+ const a=el("a","Download star-faces.json");a.href=URL.createObjectURL(new Blob([JSON.stringify(out)],{type:"application/json"}));a.download="star-faces.json";
+ $("status").append(document.createElement("br"),a);$("status").hidden=false;a.click()}
 (async()=>{
- busy++;update();
- const[list,faces]=await Promise.all([getJson("stars.json"),getJson("star-faces.json")]);
+ busy++;say("Loading celebrities…");update();
+ const[list,faces]=await Promise.all([getJson("stars.json"),BUILD?null:getJson("star-faces.json")]);
  const todo=[];
- if(list){$("add").hidden=true;showCredits(list);
+ if(list){hosted=true;$("add").hidden=true;showCredits(list);
   for(const{name,photo,credit}of list){const f=faces&&faces[photo];f?stars.push({name,src:photo,credit,d:f.d,m:f.m}):todo.push({name,src:photo,credit})}}
  busy--;update();
- if(todo.length)await models.then(()=>addStars(todo),()=>{})})();
+ if(todo.length){busy++;update();await models.then(async()=>{const bad=await addStars(todo);if(BUILD){say(stars.length+" ready."+(bad.length?" Skipped: "+bad.join(", "):""));saveFaces()}},()=>{});busy--;update();if(!BUILD&&!reading&&!modelsFailed)idle()}
+ else models.then(()=>{if(!reading)idle()},()=>{})})();
 </script></body></html>
